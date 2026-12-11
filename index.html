@@ -60,7 +60,22 @@ button kbd{font:inherit;font-size:10px;opacity:.55;border:1px solid currentColor
 #hint{color:var(--ink-soft);font-size:11px;text-align:center;letter-spacing:.02em}
 #hint a{color:inherit;text-underline-offset:3px}
 #hint a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-#err{position:fixed;inset:0;display:none;place-items:center;padding:24px;text-align:center;line-height:1.6}
+/* loading indicator: plain HTML and CSS so it paints before any script has arrived */
+#boot{position:fixed;inset:0;z-index:20;display:grid;place-content:center;justify-items:center;gap:14px;padding:24px;text-align:center;background:var(--stage);transition:opacity .7s ease,visibility 0s .7s}
+#boot.done{opacity:0;visibility:hidden;pointer-events:none}
+#boot .spin{width:60px;height:60px;border-radius:50%;border:3px solid var(--line);border-top-color:var(--ink);animation:bootspin .9s linear infinite;will-change:transform}
+#boot .bt{font-family:var(--display);font-style:italic;font-size:36px;line-height:1;margin-top:8px}
+#boot .bs{font-size:12px;letter-spacing:.14em;text-transform:uppercase;min-height:1.4em}
+#boot .bar{width:220px;height:3px;background:var(--line);border-radius:3px;overflow:hidden}
+#boot .bar i{display:block;height:100%;background:var(--ink);transform-origin:left;transform:scaleX(.25);transition:transform .5s ease}
+#boot .bn{font-size:11px;color:var(--ink-soft);min-height:1.5em;max-width:36ch;line-height:1.5}
+#boot .bf{line-height:1.6;max-width:42ch;font-size:12px}
+#boot .bf .row{display:flex;gap:14px;justify-content:center;align-items:center;margin-top:14px;flex-wrap:wrap}
+#boot .bf a{color:inherit;text-underline-offset:3px}
+#boot.failed .spin,#boot.failed .bar,#boot.failed .bs,#boot.failed .bn{display:none}
+body.booting .ui,body.booting .lil-gui{opacity:0;pointer-events:none}
+@keyframes bootspin{to{transform:rotate(360deg)}}
+@keyframes bootpulse{from{opacity:.3}to{opacity:1}}
 
 .lil-gui{--font-family:var(--mono);--font-size:11px;--input-font-size:11px;--background-color:var(--panel);--text-color:var(--ink);--title-background-color:transparent;--title-text-color:var(--ink);--widget-color:var(--line);--hover-color:var(--line);--focus-color:var(--line);--number-color:var(--accent);--string-color:var(--accent);--widget-height:20px;--spacing:5px;--padding:6px;border:1px solid var(--line);border-radius:12px;backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);overflow:hidden}
 .lil-gui.root{position:fixed;top:16px;right:16px;max-height:calc(100% - 32px);--width:288px;transition:opacity .35s}
@@ -71,7 +86,7 @@ button kbd{font:inherit;font-size:10px;opacity:.55;border:1px solid currentColor
   .lil-gui.root{--width:240px;top:auto;bottom:120px;right:12px;max-height:50%}
   #hint{display:none}
 }
-@media (prefers-reduced-motion:reduce){button,.ui,body{transition:none}}
+@media (prefers-reduced-motion:reduce){button,.ui,body,#boot,#boot .bar i{transition:none} #boot .spin{animation:bootpulse 1.4s ease-in-out infinite alternate}}
 </style>
 <script type="importmap">
 {"imports":{
@@ -82,7 +97,7 @@ button kbd{font:inherit;font-size:10px;opacity:.55;border:1px solid currentColor
 }}
 </script>
 </head>
-<body data-stage="light">
+<body data-stage="light" class="booting">
 <canvas id="stage" aria-label="Interactive 3D specimen. Drag to orbit, scroll to zoom, move over the creature to touch it, click to send a pulse."></canvas>
 
 <header id="label" class="ui">
@@ -99,7 +114,54 @@ button kbd{font:inherit;font-size:10px;opacity:.55;border:1px solid currentColor
   </div>
   <div id="hint">Drag to orbit · scroll to zoom · move over it to touch · click to pulse · <span style="white-space:nowrap">H hides the interface</span> · <a href="https://github.com/boona13/creature-machine">source</a></div>
 </div>
-<div id="err"><p>This build needs WebGPU or WebGL 2 with hardware acceleration.<br><a href="classic.html">Open the WebGL version</a></p></div>
+<div id="boot" role="status" aria-live="polite">
+  <div class="spin" aria-hidden="true"></div>
+  <div class="bt">Creature machine</div>
+  <div class="bs" id="bootStep">Loading the renderer</div>
+  <div class="bar" aria-hidden="true"><i id="bootBar"></i></div>
+  <div class="bn" id="bootNote"></div>
+  <div class="bf" id="bootFail" hidden>
+    <div id="bootFailMsg"></div>
+    <div class="row"><button type="button" id="bootRetry">Reload</button><a href="classic.html">Open the WebGL version</a></div>
+  </div>
+  <noscript><style>#boot .spin,#boot .bar,#boot .bs{display:none}</style>This page needs JavaScript to run.</noscript>
+</div>
+<script>
+/* Loading state. Runs before the module below, which cannot start until three.js has downloaded. */
+(function(){
+  var el = document.getElementById('boot'), stepEl = document.getElementById('bootStep'), bar = document.getElementById('bootBar'),
+      note = document.getElementById('bootNote'), failEl = document.getElementById('bootFail'), failMsg = document.getElementById('bootFailMsg');
+  var state = 'loading', slowTimer = 0, failTimer = 0;
+  var MESSAGES = {
+    gpu: 'This build needs WebGPU or WebGL 2 with hardware acceleration.',
+    load: 'The page could not finish loading. Check your connection, then reload.'
+  };
+  // An error during start-up is only a failure if start-up then stalls, so wait before saying so.
+  function onError(e){
+    if (state !== 'loading' || failTimer) return;
+    var t = e && e.target;
+    if (t && t !== window && t.tagName !== 'SCRIPT') return;   // a missing font or image does not stop the page
+    failTimer = setTimeout(function(){ api.fail('load'); }, 3000);
+  }
+  var api = window.__boot = {
+    step: function(n, text){ if (state !== 'loading') return; stepEl.textContent = text; bar.style.transform = 'scaleX(' + (n / 4) + ')'; },
+    done: function(){
+      if (state === 'done') return;
+      state = 'done'; clearTimeout(slowTimer); clearTimeout(failTimer);
+      removeEventListener('error', onError, true); removeEventListener('unhandledrejection', onError);
+      el.classList.remove('failed'); el.classList.add('done'); document.body.classList.remove('booting');
+    },
+    fail: function(kind){
+      if (state !== 'loading') return;
+      state = 'failed'; clearTimeout(slowTimer); clearTimeout(failTimer);
+      failMsg.textContent = MESSAGES[kind] || MESSAGES.load; failEl.hidden = false; el.classList.add('failed');
+    }
+  };
+  document.getElementById('bootRetry').addEventListener('click', function(){ location.reload(); });
+  addEventListener('error', onError, true); addEventListener('unhandledrejection', onError);
+  slowTimer = setTimeout(function(){ if (state === 'loading') note.textContent = 'Still working. The first visit takes the longest.'; }, 10000);
+})();
+</script>
 
 <script type="module">
 import * as THREE from 'three/webgpu';
@@ -132,11 +194,15 @@ const fbm = (x, y, z, s) => vnoise(x, y, z, s) * 0.62 + vnoise(x * 2.3 + 7, y * 
 
 /* ───────────────────────── renderer & stage (WebGPU, falls back to WebGL 2) ───────────────────────── */
 const canvas = $('#stage');
+const boot = window.__boot;
+// let the browser draw the new loading step before the next long stretch of work
+const paint = () => new Promise(r => { const t = setTimeout(r, 120); requestAnimationFrame(() => { clearTimeout(t); setTimeout(r, 0); }); });
+boot.step(2, 'Starting graphics');
 let renderer;
 try {
   renderer = new THREE.WebGPURenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
   await renderer.init();
-} catch (e) { $('#err').style.display = 'grid'; throw e; }
+} catch (e) { boot.fail('gpu'); throw e; }
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.VSMShadowMap;
 renderer.toneMapping = THREE.NeutralToneMapping;
@@ -1190,7 +1256,7 @@ function generate(keepLayers){
   const nr = mulberry32(params.seed ^ 0x9e3779b9);
   $('#specNo').textContent = `Specimen № ${(params.seed >>> 0).toString(16).toUpperCase().padStart(6, '0').slice(-6)} · ${sp.title}`;
   $('#specName').textContent = `${pick(nr, sp.genus)} ${pick(nr, EPITHETS)}`;
-  $('#specMeta').textContent = `${organs.toLocaleString('en-US')} organs in ${layers.length} tissue${layers.length > 1 ? 's' : ''} · ${(tris / 1e6).toFixed(2)} M triangles · ${renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2'} · build 11`;
+  $('#specMeta').textContent = `${organs.toLocaleString('en-US')} organs in ${layers.length} tissue${layers.length > 1 ? 's' : ''} · ${(tris / 1e6).toFixed(2)} M triangles · ${renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2'} · build 12`;
   buildSpores();
   applyBackdrop();
   buildLayerGUI();
@@ -1534,6 +1600,7 @@ if (window.innerWidth < 720) gui.close();
 /* ───────────────────────── frame loop ───────────────────────── */
 const fwd = new THREE.Vector3(), tmp = new THREE.Vector3();
 const FOCUS_PROBES = [[0, 0], [0.16, 0.1], [-0.16, 0.1], [0.12, -0.16], [-0.12, -0.16]];
+let bootFrames = 0;
 let last = performance.now() / 1000, simT = 0, slow = 0, quick = 0, holdUntil = 0, frames = 0, acc = 0;
 function frame(nowMs){
   const now = nowMs / 1000, rawDt = now - last; last = now;
@@ -1571,6 +1638,11 @@ function frame(nowMs){
   gi.aoIntensity.value = params.ao * 1.6; gi.giIntensity.value = params.bounce * 8;
   updateSpores(simT);
   pipeline.render();
+  // the loading indicator stays until the GPU has actually finished a frame, shaders included
+  if (bootFrames < 2 && ++bootFrames === 2) {
+    const q = renderer.backend && renderer.backend.device && renderer.backend.device.queue;
+    (q && q.onSubmittedWorkDone ? q.onSubmittedWorkDone() : Promise.resolve()).then(boot.done, boot.done);
+  }
 
   // keep it fluid: lower the internal resolution if frames run long
   if (rawDt < 0.2) { acc += rawDt; frames++; }
@@ -1583,7 +1655,9 @@ function frame(nowMs){
     }
   }
 }
+boot.step(3, 'Growing the first specimen'); await paint();
 applyLight(); applyTouchMode(); resize(); generate(false);
+boot.step(4, 'Compiling shaders'); await paint();
 renderer.setAnimationLoop(frame);
 // offline recording hook: fix the frame size and advance the simulation one exact step at a time
 const record = {
